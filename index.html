@@ -1368,7 +1368,7 @@ function renderClientDetail(id){
 
   <div class="card">
     <h3>📏 里程与计价</h3>
-    <div class="row"><span class="muted">往返里程</span><span style="font-weight:800;">${c.km? c.km+' km' : '未填写'}</span></div>
+    <div class="row"><span class="muted">单程里程</span><span style="font-weight:800;">${c.km? c.km+' km' : '未填写'}</span></div>
     <div class="row" style="margin-top:6px;"><span class="muted">按目前 ${(c.pets||[]).length||1} 只猫估算单次价格</span><span style="font-weight:800; color:var(--sage-dark);">${c.km? fmt(est) : '—'}</span></div>
   </div>
 
@@ -1431,7 +1431,7 @@ function openClientForm(id, prefill){
   <label class="flabel">地址</label><textarea id="f_addr" placeholder="上门服务地址">${c?c.address||'':(prefill&&prefill.address||'')}</textarea>
   <label class="flabel">钥匙 / 门禁信息</label><textarea id="f_key" placeholder="密码、取钥匙方式等">${c?c.keyInfo||'':''}</textarea>
   <label class="flabel">停车位</label><textarea id="f_park" placeholder="停车说明">${c?c.parking||'':''}</textarea>
-  <label class="flabel">往返里程 (km) · 用于自动计价</label><input type="number" id="f_km" value="${c&&c.km?c.km:''}" placeholder="例如 19">
+  <label class="flabel">单程里程 (km) · 用于自动计价（报销里程会自动×2）</label><input type="number" id="f_km" value="${c&&c.km?c.km:''}" placeholder="例如 19">
   <div class="divider"></div>
   <h3>📝 居家须知 Q&A</h3>
   ${QA_FIELDS.map(([k,label])=>`<label class="flabel">${label}</label><input id="f_qa_${k}" value="${care[k]||''}" placeholder="填写答案">`).join('')}
@@ -2171,7 +2171,7 @@ function applySuggestedPriceToAll(){
     if(!km){ toast('请先填写上面的路线距离 (km)'); return; }
   } else {
     const c = getClientById(val('f_doc_client'));
-    if(!c || !c.km){ toast('请先在客户资料中填写往返里程'); return; }
+    if(!c || !c.km){ toast('请先在客户资料中填写单程里程'); return; }
     km = c.km;
   }
   const catCount = Number(val('f_doc_catcount'))||1;
@@ -2609,7 +2609,7 @@ function convertToInvoice(qid){
     <label class="flabel">姓名</label><input id="f_resolve_name" value="${q.leadName||''}">
     <label class="flabel">电话</label><input id="f_resolve_phone" value="${q.leadPhone||''}">
     <label class="flabel">地址</label><input id="f_resolve_addr" value="${(q.route&&q.route.destination)||''}">
-    <label class="flabel">往返里程 (km)</label><input type="number" id="f_resolve_km" value="${(q.route&&q.route.distanceKm)||''}">
+    <label class="flabel">单程里程 (km)</label><input type="number" id="f_resolve_km" value="${(q.route&&q.route.distanceKm)||''}">
   </div>
   <button class="btn btn-primary btn-block" onclick="resolveClientAndConvert('${qid}')">确认并生成账单</button>
   `);
@@ -2891,6 +2891,29 @@ function renderReportsFinance(){
     <div class="muted" style="font-size:12px;">${sel} 净收入 Net Income</div>
     <div style="font-size:26px; font-weight:800; color:${(curData.income-curData.expense)>=0?'var(--sage-dark)':'var(--danger)'};">${fmt(curData.income-curData.expense)}</div>
   </div>
+  ${(()=>{
+    const today = todayStr();
+    let doneKm=0, doneTrips=0, planKm=0, planTrips=0, missing=new Set();
+    const perClient = {};
+    DB.invoices.filter(inv=>!inv.cancelled).forEach(inv=>{
+      const cl = DB.clients.find(x=>x.id===inv.clientId);
+      const km = 2*(Number(cl&&cl.km) || Number(inv.route&&inv.route.distanceKm) || 0); // 客户资料为单程，成本按双程
+      (inv.visits||[]).forEach(v=>{
+        if((v.date||'').slice(0,7)!==sel) return;
+        if(!km){ missing.add(cl?cl.name:(inv.leadName||inv.no)); return; }
+        if(v.date<=today){ doneKm+=km; doneTrips++; const k=cl?cl.name:(inv.leadName||'—'); perClient[k]=perClient[k]||{km:0,n:0}; perClient[k].km+=km; perClient[k].n++; }
+        else { planKm+=km; planTrips++; }
+      });
+    });
+    const rows = Object.keys(perClient).sort((a,b)=>perClient[b].km-perClient[a].km).map(k=>`<div style="display:flex; justify-content:space-between; font-size:12.5px; padding:3px 0;"><span>${k} · ${perClient[k].n} 趟</span><span style="font-weight:700;">${perClient[k].km} km</span></div>`).join('');
+    return `<div class="card" style="margin-bottom:14px;">
+      <h3>🚗 ${sel} 里程 Mileage (来回 round trip = 单程×2)</h3>
+      <div style="display:flex; align-items:baseline; gap:8px; margin:6px 0 2px;"><span style="font-size:26px; font-weight:800; color:var(--sage-dark);">${Math.round(doneKm*10)/10} km</span><span class="muted">${doneTrips} 趟已完成 trips done</span></div>
+      ${planTrips? `<div class="muted" style="font-size:12px;">另有未来已排期 ${planTrips} 趟 / ${Math.round(planKm*10)/10} km (not yet done)</div>` : ''}
+      ${rows? `<div style="height:1px;background:#EDE2D0;margin:8px 0;"></div>${rows}` : ''}
+      ${missing.size? `<div style="font-size:12px; color:var(--danger); margin-top:8px;">⚠️ 未填里程，未计入 No km set: ${[...missing].join(', ')}</div>` : ''}
+    </div>`;
+  })()}
   ${(()=>{
     const byCat = {};
     expensesInMonth.forEach(e=>{ byCat[e.category] = (byCat[e.category]||0) + Number(e.amount||0); });
@@ -3486,7 +3509,7 @@ function exportToExcel(){
       const st = clientStats(c);
       return {
         '客户ID': c.id, '姓名 Name': c.name, '电话 Phone': c.phone||'', '地址 Address': c.address||'',
-        '往返里程(km)': c.km||0, '猫咪 Pets': (c.pets||[]).map(p=>p.name).join('、'),
+        '单程里程(km)': c.km||0, '猫咪 Pets': (c.pets||[]).map(p=>p.name).join('、'),
         '服务次数 Services': st.serviceCount, '累计收入 Revenue': st.revenue,
         '社交媒体授权 Social Consent': c.socialConsent==='yes'?'可以':(c.socialConsent==='no'?'不可以':'未确认'),
         '已发布 Posted': c.socialPosted? '是':'否',
