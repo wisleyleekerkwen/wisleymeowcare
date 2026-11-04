@@ -2893,24 +2893,22 @@ function renderReportsFinance(){
   </div>
   ${(()=>{
     const today = todayStr();
-    let doneKm=0, doneTrips=0, planKm=0, planTrips=0, missing=new Set();
-    const perClient = {};
+    const rate = (DB.settings.mileageRate!=null? Number(DB.settings.mileageRate) : 1);
+    let km2=0, missing=new Set();
     DB.invoices.filter(inv=>!inv.cancelled).forEach(inv=>{
       const cl = DB.clients.find(x=>x.id===inv.clientId);
-      const km = 2*(Number(cl&&cl.km) || Number(inv.route&&inv.route.distanceKm) || 0); // 客户资料为单程，成本按双程
+      const one = Number(cl&&cl.km) || Number(inv.route&&inv.route.distanceKm) || 0; // 客户资料为单程
       (inv.visits||[]).forEach(v=>{
-        if((v.date||'').slice(0,7)!==sel) return;
-        if(!km){ missing.add(cl?cl.name:(inv.leadName||inv.no)); return; }
-        if(v.date<=today){ doneKm+=km; doneTrips++; const k=cl?cl.name:(inv.leadName||'—'); perClient[k]=perClient[k]||{km:0,n:0}; perClient[k].km+=km; perClient[k].n++; }
-        else { planKm+=km; planTrips++; }
+        if((v.date||'').slice(0,7)!==sel || v.date>today) return;
+        if(!one){ missing.add(cl?cl.name:(inv.leadName||inv.no)); return; }
+        km2 += 2*one;
       });
     });
-    const rows = Object.keys(perClient).sort((a,b)=>perClient[b].km-perClient[a].km).map(k=>`<div style="display:flex; justify-content:space-between; font-size:12.5px; padding:3px 0;"><span>${k} · ${perClient[k].n} 趟</span><span style="font-weight:700;">${perClient[k].km} km</span></div>`).join('');
+    km2 = Math.round(km2*10)/10;
     return `<div class="card" style="margin-bottom:14px;">
-      <h3>🚗 ${sel} 里程 Mileage (来回 round trip = 单程×2)</h3>
-      <div style="display:flex; align-items:baseline; gap:8px; margin:6px 0 2px;"><span style="font-size:26px; font-weight:800; color:var(--sage-dark);">${Math.round(doneKm*10)/10} km</span><span class="muted">${doneTrips} 趟已完成 trips done</span></div>
-      ${planTrips? `<div class="muted" style="font-size:12px;">另有未来已排期 ${planTrips} 趟 / ${Math.round(planKm*10)/10} km (not yet done)</div>` : ''}
-      ${rows? `<div style="height:1px;background:#EDE2D0;margin:8px 0;"></div>${rows}` : ''}
+      <h3>🚗 ${sel} 里程报销 Mileage</h3>
+      <div style="display:flex; justify-content:space-between; padding:3px 0;"><span>总距离(双程) Total distance</span><span style="font-weight:700;">${km2} km</span></div>
+      <div style="display:flex; justify-content:space-between; padding:3px 0;"><span>× RM${rate}/km</span><span style="font-size:20px; font-weight:800; color:var(--sage-dark);">${fmt(km2*rate)}</span></div>
       ${missing.size? `<div style="font-size:12px; color:var(--danger); margin-top:8px;">⚠️ 未填里程，未计入 No km set: ${[...missing].join(', ')}</div>` : ''}
     </div>`;
   })()}
