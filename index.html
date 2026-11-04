@@ -2893,7 +2893,7 @@ function renderReportsFinance(){
   </div>
   ${(()=>{
     const today = todayStr();
-    const rate = (DB.settings.mileageRate!=null? Number(DB.settings.mileageRate) : 1);
+    const rate = (DB.settings.mileageRate!=null? Number(DB.settings.mileageRate) : 0.1);
     let km2=0, missing=new Set();
     DB.invoices.filter(inv=>!inv.cancelled).forEach(inv=>{
       const cl = DB.clients.find(x=>x.id===inv.clientId);
