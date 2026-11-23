@@ -690,6 +690,7 @@ function renderToday(){
   DB.invoices.filter(inv=>!inv.cancelled).forEach(inv=>{ const paid=(inv.payments||[]).reduce((s,p)=>s+Number(p.amount),0); const tot=docTotal(inv); if(tot-paid>0.001) outstanding += (tot-paid); });
 
   const upcoming = getUpcomingCatDates(30);
+  const todayIncome = serviceIncomeByDate()[t] || 0;
 
   return `
   <h1>${tr('hello')}</h1>
@@ -717,6 +718,10 @@ function renderToday(){
   <div class="statgrid" style="margin-bottom:16px;">
     <div class="statcard"><div class="v" style="color:var(--sage-dark)">${fmt(monthIncome)}</div><div class="l">${tr('monthIncome')}</div></div>
     <div class="statcard"><div class="v" style="color:var(--peach-dark)">${fmt(outstanding)}</div><div class="l">${tr('outstanding')}</div></div>
+  </div>
+  <div class="card tap" style="margin-bottom:16px; text-align:center; padding:14px;" onclick="openDailyToday()">
+    <div class="muted" style="font-size:12px;">💰 今天赚了 Earned Today · 点击看每日明细 tap for daily view</div>
+    <div style="font-size:24px; font-weight:800; color:var(--sage-dark);">${fmt(todayIncome)}</div>
   </div>
   <div class="card" style="background:#FDF0DD; border:none; margin-bottom:16px; text-align:center; padding:14px;">
     <div class="muted" style="font-size:12px;">🎉 本月开心基金 Happy Fund (10% of ${tr('monthIncome')})</div>
@@ -2775,12 +2780,13 @@ function deleteQuickEditVisit(invId, visitId){
 }
 function renderReports(){
   const section = state.reportSection || 'finance';
-  const chips = [['finance','财务 Finance'],['analytics','客户分析 Client Analytics']];
+  const chips = [['daily','每日收入 Daily'],['finance','财务 Finance'],['analytics','客户分析 Client Analytics']];
   const nav = `<div class="toptabs">
     ${chips.map(([k,l])=>`<div class="toptab ${section===k?'active':''}" onclick="state.reportSection='${k}'; render();">${l}</div>`).join('')}
   </div>`;
   let body = '';
-  if(section==='finance') body = renderReportsFinance();
+  if(section==='daily') body = renderReportsDaily();
+  else if(section==='finance') body = renderReportsFinance();
   else if(section==='analytics') body = renderAnalytics();
   return nav + body;
 }
@@ -2984,6 +2990,161 @@ function renderReportsFinance(){
   ${expensesInMonth.length? expensesInMonth.map(e=>`
     <div class="card" style="padding:12px 16px;"><div class="row"><div><div style="font-weight:800;">${fmt(e.amount)}</div><div class="muted">${e.date} · ${e.category}${e.note?(' · '+e.note):''}</div></div></div></div>`).join('') : `<div class="muted" style="padding:6px 4px 16px;">这个月还没有开销记录 No expenses this month</div>`}` : ''}
   `;
+}
+
+/* ---------------- DAILY INCOME ---------------- */
+function serviceIncomeByDate(){
+  // Same rule as the monthly "Revenue" report: visit price + add-ons + CCTV daily fee, by the date the service happened
+  const map = {};
+  DB.invoices.filter(inv=>!inv.cancelled).forEach(inv=>{
+    (inv.visits||[]).forEach(v=>{
+      if(!v.date) return;
+      map[v.date] = (map[v.date]||0) + (Number(v.price)||0) + addonFee(v);
+    });
+    if(inv.cctv && inv.cctv.needed && inv.startDate){
+      const dayRate = Number(inv.cctv.rate)||0, numDays = Number(inv.cctv.days)||0;
+      if(dayRate>0 && numDays>0){
+        let d = new Date(inv.startDate+'T00:00:00');
+        for(let i=0;i<numDays;i++){ const ds = dateStr(d); map[ds] = (map[ds]||0) + dayRate; d.setDate(d.getDate()+1); }
+      }
+    }
+  });
+  return map;
+}
+function dailyData(ds){
+  const visits=[], cctv=[], payments=[];
+  DB.invoices.filter(inv=>!inv.cancelled).forEach(inv=>{
+    const c = DB.clients.find(x=>x.id===inv.clientId);
+    const name = c? c.name : (inv.leadName||'—');
+    (inv.visits||[]).forEach(v=>{
+      if(v.date===ds) visits.push({amount:(Number(v.price)||0)+addonFee(v), client:name, invNo:inv.no, invId:inv.id, visitId:v.id, slot:v.timeSlot||''});
+    });
+    if(inv.cctv && inv.cctv.needed && inv.startDate){
+      const dayRate = Number(inv.cctv.rate)||0, numDays = Number(inv.cctv.days)||0;
+      const idx = daysBetweenInclusive(inv.startDate, ds);
+      if(dayRate>0 && idx>=1 && idx<=numDays) cctv.push({amount:dayRate, client:name, invNo:inv.no, invId:inv.id});
+    }
+    (inv.payments||[]).forEach(p=>{
+      if(p.date===ds) payments.push({amount:Number(p.amount)||0, client:name, invNo:inv.no, invId:inv.id});
+    });
+  });
+  const expenses = DB.expenses.filter(e=>e.date===ds);
+  const sum = a => a.reduce((t,x)=>t+(Number(x.amount)||0),0);
+  const serviceTotal = sum(visits)+sum(cctv);
+  const cashTotal = sum(payments);
+  const expenseTotal = sum(expenses);
+  return {visits, cctv, payments, expenses, serviceTotal, cashTotal, expenseTotal};
+}
+function setDailyDate(ds){
+  if(!ds) return;
+  state.dailyDate = ds; state.dailyCalMonth = ds.slice(0,7); render();
+}
+function shiftDailyDay(delta){
+  const d = new Date((state.dailyDate||todayStr())+'T00:00:00'); d.setDate(d.getDate()+delta);
+  setDailyDate(dateStr(d));
+}
+function shiftDailyMonth(delta){
+  const base = state.dailyCalMonth || (state.dailyDate||todayStr()).slice(0,7);
+  const [y,m] = base.split('-').map(Number);
+  const d = new Date(y, m-1+delta, 1);
+  state.dailyCalMonth = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;
+  render();
+}
+function openDailyToday(){
+  state.tab='reports'; state.reportSection='daily'; state.clientId=null; state.invId=null; state.quoteId=null;
+  setDailyDate(todayStr());
+  window.scrollTo({top:0});
+}
+function renderReportsDaily(){
+  const t = todayStr();
+  const ds = state.dailyDate || t;
+  const calMonth = state.dailyCalMonth || ds.slice(0,7);
+  const [cy, cm] = calMonth.split('-').map(Number);
+  const incMap = serviceIncomeByDate();
+  const dd = dailyData(ds);
+  const isFuture = ds > t;
+  const net = dd.serviceTotal - dd.expenseTotal;
+  const dowZh = ['周日','周一','周二','周三','周四','周五','周六'][new Date(ds+'T00:00:00').getDay()];
+  const holiday = (DB.settings.holidays||[]).find(h=>h.date===ds);
+
+  // calendar grid with per-day income
+  const first = new Date(cy, cm-1, 1), startDow = first.getDay();
+  const daysInMonth = new Date(cy, cm, 0).getDate();
+  const cells = []; for(let i=0;i<startDow;i++) cells.push(null); for(let d=1; d<=daysInMonth; d++) cells.push(d);
+  let monthTotal = 0, workDays = 0, bestDay = null;
+  const grid = cells.map(d=>{
+    if(!d) return `<div class="cal-cell empty"></div>`;
+    const cds = `${cy}-${String(cm).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+    const amt = incMap[cds]||0;
+    if(amt>0){ monthTotal += amt; workDays++; if(!bestDay || amt>bestDay.amt) bestDay = {ds:cds, amt}; }
+    const cls = ['cal-cell']; if(cds===ds) cls.push('selected'); if(cds===t) cls.push('today');
+    const amtColor = cds===ds ? '#fff' : (cds>t ? 'var(--ink-light)' : 'var(--sage-dark)');
+    return `<div class="${cls.join(' ')}" style="flex-direction:column; gap:1px; line-height:1.1;" onclick="setDailyDate('${cds}')">
+      <span>${d}</span>
+      <span style="font-size:9px; font-weight:800; color:${amtColor}; min-height:10px;">${amt>0? Math.round(amt).toLocaleString('en-US') : ''}</span>
+    </div>`;
+  }).join('');
+
+  const itemCard = (amount, title, sub, onclick, icon) => `
+    <div class="card tap" style="padding:12px 16px;" onclick="${onclick}">
+      <div class="row"><div><div style="font-weight:800;">${fmt(amount)}</div><div class="muted">${title}${sub?(' · '+sub):''}</div></div><span style="color:var(--ink-light);">${icon||'›'}</span></div>
+    </div>`;
+  const empty = txt => `<div class="muted" style="padding:2px 4px 14px;">${txt}</div>`;
+
+  return `
+  <div class="card" style="padding:12px 14px;">
+    <div class="row" style="gap:8px;">
+      <button class="btn btn-soft btn-sm" onclick="shiftDailyDay(-1)">‹</button>
+      <div style="text-align:center; flex:1;">
+        <div style="font-weight:800; font-size:16px;">${ds} ${dowZh}</div>
+        <div class="muted" style="font-size:12px;">${holiday? '🎌 '+holiday.name : ''}${ds===t? (holiday?' · ':'')+'今天 Today' : ''}${isFuture? (holiday||ds===t?' · ':'')+'未来日期 · 预计 Expected' : ''}</div>
+      </div>
+      <button class="btn btn-soft btn-sm" onclick="shiftDailyDay(1)">›</button>
+    </div>
+    <div class="row" style="gap:8px; margin-top:10px;">
+      <input type="date" id="dailyDateInput" value="${ds}" onchange="setDailyDate(this.value)" style="margin-bottom:0;">
+      <button class="btn btn-soft btn-sm" style="white-space:nowrap;" onclick="setDailyDate('${t}')">今天</button>
+    </div>
+  </div>
+
+  <div class="card" style="background:${dd.serviceTotal>0?'#E5F0E4':'var(--card-alt)'}; border:none; text-align:center; padding:18px;">
+    <div class="muted" style="font-size:12px;">${isFuture?'💰 当天预计收入 Expected Revenue':'💰 当天赚了 Earned Today'}</div>
+    <div style="font-size:30px; font-weight:800; color:var(--sage-dark);">${fmt(dd.serviceTotal)}</div>
+    <div class="muted" style="font-size:12px;">${dd.visits.length} 次服务${dd.cctv.length? ' + CCTV':''} · 按服务日期 by service date</div>
+  </div>
+
+  <div class="statgrid" style="margin-bottom:14px;">
+    <div class="statcard"><div class="v" style="color:var(--sage-dark)">${fmt(dd.cashTotal)}</div><div class="l">当天实收 Cash Received</div></div>
+    <div class="statcard"><div class="v" style="color:var(--peach-dark)">${fmt(dd.expenseTotal)}</div><div class="l">当天开销 Expenses</div></div>
+  </div>
+  ${(dd.expenseTotal>0)? `<div class="card" style="background:${net>=0?'#E5F0E4':'#FBE4E1'}; border:none; text-align:center; padding:12px;">
+    <div class="muted" style="font-size:12px;">当天净收入 Net (收入 − 开销)</div>
+    <div style="font-size:22px; font-weight:800; color:${net>=0?'var(--sage-dark)':'var(--danger)'};">${fmt(net)}</div>
+  </div>` : ''}
+
+  <h3 style="margin:16px 2px 8px;">📆 当天服务 Services (${dd.visits.length})</h3>
+  ${dd.visits.length? dd.visits.map(v=> itemCard(v.amount, v.client, (v.slot? v.slot+' · ':'')+v.invNo, `openQuickEditVisit('${v.invId}','${v.visitId}')`, '✏️')).join('') : empty('这天没有服务记录 No services')}
+  ${dd.cctv.length? `<h3 style="margin:16px 2px 8px;">📹 CCTV</h3>` + dd.cctv.map(c=> itemCard(c.amount, c.client, c.invNo, `state.tab='money'; state.moneyTab='invoices'; state.invId='${c.invId}'; render();`)).join('') : ''}
+  ${dd.payments.length? `<h3 style="margin:16px 2px 8px;">💵 当天收款 Payments (${dd.payments.length})</h3>` + dd.payments.map(p=> itemCard(p.amount, p.client, p.invNo, `state.tab='money'; state.moneyTab='invoices'; state.invId='${p.invId}'; render();`)).join('') : ''}
+  ${dd.expenses.length? `<h3 style="margin:16px 2px 8px;">🧾 当天开销 Expenses (${dd.expenses.length})</h3>` + dd.expenses.map(e=>`
+    <div class="card" style="padding:12px 16px;"><div><div style="font-weight:800;">${fmt(e.amount)}</div><div class="muted">${e.category}${e.note?(' · '+e.note):''}</div></div></div>`).join('') : ''}
+
+  <div class="card" style="margin-top:16px;">
+    <div class="row" style="margin-bottom:10px;">
+      <button class="btn btn-soft btn-sm" onclick="shiftDailyMonth(-1)">‹</button>
+      <div style="font-weight:800;">${cy}年${cm}月 每日收入 Daily Income</div>
+      <button class="btn btn-soft btn-sm" onclick="shiftDailyMonth(1)">›</button>
+    </div>
+    <div class="cal-grid">
+      ${['日','一','二','三','四','五','六'].map(l=>`<div class="cal-dow">${l}</div>`).join('')}
+      ${grid}
+    </div>
+    <div class="divider"></div>
+    <div class="row" style="font-weight:800;"><span>本月合计 Month Total</span><span style="color:var(--sage-dark);">${fmt(monthTotal)}</span></div>
+    <div class="muted" style="font-size:12px; margin-top:4px;">
+      有收入 ${workDays} 天${workDays? ' · 平均 '+fmt(monthTotal/workDays)+'/天' : ''}${bestDay? ' · 最高 '+bestDay.ds.slice(5)+' '+fmt(bestDay.amt) : ''}
+    </div>
+  </div>`;
 }
 function renderAnalytics(){
   if(DB.clients.length===0) return `<div class="card empty"><span class="emoji">📊</span>还没有客户数据</div>`;
