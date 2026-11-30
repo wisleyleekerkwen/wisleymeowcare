@@ -1314,6 +1314,17 @@ function openPartialCancel(invId){
   <div class="muted" style="margin-bottom:8px;">✅ 勾选 = 取消这次服务（从账单移除）。没勾选的会保留，继续算收入。<br>已服务的次数请不要勾选。</div>
   <div style="max-height:34vh; overflow:auto; margin-bottom:10px;">${rows}</div>
   <div id="pcPreview"></div>
+  <div id="pcExtraWrap" style="margin-top:10px;">
+    <label class="flabel">多收的钱怎么处理？</label>
+    <select id="f_pc_mode" onchange="document.getElementById('pcRefundFields').style.display = this.value==='refund'?'block':'none'">
+      <option value="credit">🎁 转入客户余额（下次服务抵扣）</option>
+      <option value="refund">💸 退款给客户</option>
+    </select>
+    <div id="pcRefundFields" style="display:none;">
+      <label class="flabel">退款日期</label><input type="date" id="f_pc_date" value="${todayStr()}">
+      <label class="flabel">退款方式</label><select id="f_pc_method"><option selected>银行转账</option><option>电子钱包</option><option>现金</option></select>
+    </div>
+  </div>
   <button class="btn btn-primary btn-block" style="margin-top:10px;" onclick="confirmPartialCancel('${invId}')">确认部分取消</button>`);
   previewPartialCancel(invId);
 }
@@ -1329,7 +1340,7 @@ function previewPartialCancel(invId){
     <div class="row"><span>保留后账单总额</span><b>${fmt(newTotal)}</b></div>
     <div class="row"><span>已收款</span><b>${fmt(paid)}</b></div>
     <div class="row" style="margin-top:4px; font-weight:800; color:${diff>0.001?'var(--sage-dark)':(diff<-0.001?'var(--danger)':'inherit')};">
-      <span>${diff>0.001? '🎁 多收的，转入客户余额' : (diff<-0.001? '客户还需补付' : '刚好，不需要转余额')}</span><span>${fmt(Math.abs(diff))}</span>
+      <span>${diff>0.001? '多收的钱（转余额或退款，下面选）' : (diff<-0.001? '客户还需补付' : '刚好，不需要转余额')}</span><span>${fmt(Math.abs(diff))}</span>
     </div>
   </div>`;
 }
@@ -1342,17 +1353,27 @@ function confirmPartialCancel(invId){
   inv.visits = keep;
   const paid = (inv.payments||[]).reduce((s,p)=>s+Number(p.amount),0);
   const extra = paid - docTotal(inv);
-  if(extra > 0.001 && c){
+  const mode = (document.getElementById('f_pc_mode')||{}).value || 'credit';
+  let done = '';
+  if(extra > 0.001){
     const amt = Math.round(extra*100)/100;
-    c.creditBalance = (c.creditBalance||0) + amt;
-    if(!c.creditLog) c.creditLog = [];
-    c.creditLog.push({date: todayStr(), amount: amt, note: `账单 ${inv.no} 部分取消，多收转余额`});
     if(!inv.payments) inv.payments = [];
-    inv.payments.push({amount:-amt, date:todayStr(), method:'转客户余额', note:'部分取消，多收的转入客户余额', transfer:true});
-    save('clients');
+    if(mode==='refund'){
+      const rd = (document.getElementById('f_pc_date')||{}).value || todayStr();
+      const rm = (document.getElementById('f_pc_method')||{}).value || '银行转账';
+      inv.payments.push({amount:-amt, date:rd, method:rm, note:'部分取消，退款给客户', refund:true});
+      done = `${fmt(amt)} 已记录退款 💸`;
+    } else if(c){
+      c.creditBalance = (c.creditBalance||0) + amt;
+      if(!c.creditLog) c.creditLog = [];
+      c.creditLog.push({date: todayStr(), amount: amt, note: `账单 ${inv.no} 部分取消，多收转余额`});
+      inv.payments.push({amount:-amt, date:todayStr(), method:'转客户余额', note:'部分取消，多收的转入客户余额', transfer:true});
+      save('clients');
+      done = `${fmt(amt)} 已转入客户余额 🎁`;
+    }
   }
   save('invoices'); closeModal(); render();
-  toast(extra>0.001? `已取消 ${removeIds.size} 次，${fmt(extra)} 已转入客户余额 🎁` : `已取消 ${removeIds.size} 次服务`);
+  toast(`已取消 ${removeIds.size} 次服务${done? '，'+done : ''}`);
 }
 function clientStats(c){
   const invs = DB.invoices.filter(i=>i.clientId===c.id);
@@ -2557,7 +2578,7 @@ function renderDocDetail(type, id){
     <button class="btn btn-danger btn-block" onclick="deleteDoc('${type}','${doc.id}')">删除</button>
   </div>
   ${type==='invoice'? `<h3 style="margin:16px 2px 8px;">付款记录 Payments</h3>${(doc.payments||[]).length? doc.payments.map((p,idx)=>({p,idx})).reverse().map(({p,idx})=>`
-    <div class="card" style="padding:12px 16px;"><div class="row"><div class="tap" style="flex:1;" onclick="${p.transfer? '' : `openPaymentEditForm('${doc.id}', ${idx})`}"><div style="font-weight:800;${p.transfer?' color:var(--peach-dark);':''}">${p.transfer? '↪ 转入客户余额 ' : ''}${fmt(p.amount)}</div><div class="muted">${p.date} · ${p.method}${p.note?(' · '+p.note):''}</div></div><button class="miniremove" onclick="deletePayment('${doc.id}', ${idx})">✕</button></div></div>`).join('') : `<div class="muted" style="padding:6px 4px 20px;">还没有付款记录 No payments yet</div>`}` : ''}
+    <div class="card" style="padding:12px 16px;"><div class="row"><div class="tap" style="flex:1;" onclick="${(p.transfer||p.refund)? '' : `openPaymentEditForm('${doc.id}', ${idx})`}"><div style="font-weight:800;${(p.transfer||p.refund)?' color:var(--peach-dark);':''}">${p.transfer? '↪ 转入客户余额 ' : (p.refund? '↩ 退款 ' : '')}${fmt(p.amount)}</div><div class="muted">${p.date} · ${p.method}${p.note?(' · '+p.note):''}</div></div><button class="miniremove" onclick="deletePayment('${doc.id}', ${idx})">✕</button></div></div>`).join('') : `<div class="muted" style="padding:6px 4px 20px;">还没有付款记录 No payments yet</div>`}` : ''}
   `;
 }
 function deleteDoc(type,id){
