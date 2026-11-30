@@ -577,6 +577,7 @@ function monthlyFinancials(basis, completedOnly){
   if(basis==='cash'){
     DB.invoices.filter(inv=>!inv.cancelled).forEach(inv=>{
       (inv.payments||[]).forEach(p=>{
+        if(p.transfer) return;
         const m=(p.date||'').slice(0,7); if(!m) return;
         ensure(m).income += Number(p.amount)||0;
       });
@@ -1290,6 +1291,68 @@ function cancelInvoiceToCredit(invId){
     save('clients'); save('invoices'); render();
     toast(`已取消，${fmt(paid)} 已转入客户余额 🎁`);
   });
+}
+
+/* ---------------- PARTIAL CANCEL: keep served visits, move extra deposit to client credit ---------------- */
+function __pcKeepVisits(inv){
+  const boxes = document.querySelectorAll('.pc_chk');
+  const removeIds = new Set(); boxes.forEach(b=>{ if(b.checked) removeIds.add(b.value); });
+  return {removeIds, keep:(inv.visits||[]).filter((v,i)=>!removeIds.has(String(i)))};
+}
+function openPartialCancel(invId){
+  const inv = DB.invoices.find(x=>x.id===invId); if(!inv) return;
+  const t = todayStr();
+  const rows = (inv.visits||[]).map((v,i)=>{
+    const amt = (Number(v.price)||0)+addonFee(v);
+    return `<label class="row" style="padding:9px 4px; border-bottom:1px solid var(--line,#EDE2D0); cursor:pointer;">
+      <span><b>${v.date||'—'}</b> <span class="muted">${v.timeSlot||''}</span><br><span class="muted">${fmt(amt)}${v.date && v.date<=t? ' · 已服务 Served':' · 未服务 Not yet'}</span></span>
+      <input type="checkbox" class="pc_chk" value="${i}" ${v.date && v.date>t?'checked':''} onchange="previewPartialCancel('${invId}')" style="width:22px; height:22px; margin:0;">
+    </label>`;
+  }).join('');
+  openModal(`
+  <div class="modalhead"><h2>部分取消 Partial Cancel</h2><button class="closex" onclick="closeModal()">✕</button></div>
+  <div class="muted" style="margin-bottom:8px;">✅ 勾选 = 取消这次服务（从账单移除）。没勾选的会保留，继续算收入。<br>已服务的次数请不要勾选。</div>
+  <div style="max-height:34vh; overflow:auto; margin-bottom:10px;">${rows}</div>
+  <div id="pcPreview"></div>
+  <button class="btn btn-primary btn-block" style="margin-top:10px;" onclick="confirmPartialCancel('${invId}')">确认部分取消</button>`);
+  previewPartialCancel(invId);
+}
+function previewPartialCancel(invId){
+  const inv = DB.invoices.find(x=>x.id===invId); if(!inv) return;
+  const {removeIds, keep} = __pcKeepVisits(inv);
+  const paid = (inv.payments||[]).reduce((s,p)=>s+Number(p.amount),0);
+  const newTotal = docTotal(Object.assign({}, inv, {visits:keep}));
+  const diff = paid - newTotal;
+  const el = document.getElementById('pcPreview'); if(!el) return;
+  el.innerHTML = `<div class="card" style="background:var(--card-alt); border:none; padding:12px 14px; margin:0;">
+    <div class="row"><span>取消 ${removeIds.size} 次，保留 ${keep.length} 次</span></div>
+    <div class="row"><span>保留后账单总额</span><b>${fmt(newTotal)}</b></div>
+    <div class="row"><span>已收款</span><b>${fmt(paid)}</b></div>
+    <div class="row" style="margin-top:4px; font-weight:800; color:${diff>0.001?'var(--sage-dark)':(diff<-0.001?'var(--danger)':'inherit')};">
+      <span>${diff>0.001? '🎁 多收的，转入客户余额' : (diff<-0.001? '客户还需补付' : '刚好，不需要转余额')}</span><span>${fmt(Math.abs(diff))}</span>
+    </div>
+  </div>`;
+}
+function confirmPartialCancel(invId){
+  const inv = DB.invoices.find(x=>x.id===invId); if(!inv) return;
+  const c = DB.clients.find(x=>x.id===inv.clientId);
+  const {removeIds, keep} = __pcKeepVisits(inv);
+  if(!removeIds.size){ toast('请先勾选要取消的服务'); return; }
+  if(!keep.length){ toast('全部都取消的话，请用「取消服务，已付款转为客户余额」'); return; }
+  inv.visits = keep;
+  const paid = (inv.payments||[]).reduce((s,p)=>s+Number(p.amount),0);
+  const extra = paid - docTotal(inv);
+  if(extra > 0.001 && c){
+    const amt = Math.round(extra*100)/100;
+    c.creditBalance = (c.creditBalance||0) + amt;
+    if(!c.creditLog) c.creditLog = [];
+    c.creditLog.push({date: todayStr(), amount: amt, note: `账单 ${inv.no} 部分取消，多收转余额`});
+    if(!inv.payments) inv.payments = [];
+    inv.payments.push({amount:-amt, date:todayStr(), method:'转客户余额', note:'部分取消，多收的转入客户余额', transfer:true});
+    save('clients');
+  }
+  save('invoices'); closeModal(); render();
+  toast(extra>0.001? `已取消 ${removeIds.size} 次，${fmt(extra)} 已转入客户余额 🎁` : `已取消 ${removeIds.size} 次服务`);
 }
 function clientStats(c){
   const invs = DB.invoices.filter(i=>i.clientId===c.id);
@@ -2479,6 +2542,7 @@ function renderDocDetail(type, id){
   </div>
   <div class="muted" style="text-align:center; margin:-4px 0 10px; cursor:pointer; color:var(--sage-dark); font-weight:800; font-size:12px;" onclick="duplicateDoc('invoice','${doc.id}')">📋 复制这张账单，建一张新的 Duplicate this invoice</div>
   <div class="muted" style="text-align:center; margin:-4px 0 10px; cursor:pointer; color:var(--sage-dark); font-weight:800; font-size:12px;" onclick="genPDF('invoice','${doc.id}','inline')">👁 在这里预览PDF内容 Preview here (works inside Claude)</div>
+  ${(!doc.cancelled && (doc.visits||[]).length)? `<button class="btn btn-soft btn-block" style="margin-bottom:10px;" onclick="openPartialCancel('${doc.id}')">✂️ 部分取消：保留已服务，多的钱转客户余额 Partial Cancel</button>` : ''}
   ${(!doc.cancelled && (doc.payments||[]).length)? `<button class="btn btn-soft btn-block" style="margin-bottom:10px;" onclick="cancelInvoiceToCredit('${doc.id}')">🎁 取消服务，已付款转为客户余额 Cancel & Credit Client</button>` : ''}` : `
   <div class="row" style="gap:8px; margin-bottom:10px;">
     <button class="btn btn-soft btn-block" onclick="setQuoteStatus('${doc.id}','sent')">标记已发送 Sent</button>
@@ -2493,7 +2557,7 @@ function renderDocDetail(type, id){
     <button class="btn btn-danger btn-block" onclick="deleteDoc('${type}','${doc.id}')">删除</button>
   </div>
   ${type==='invoice'? `<h3 style="margin:16px 2px 8px;">付款记录 Payments</h3>${(doc.payments||[]).length? doc.payments.map((p,idx)=>({p,idx})).reverse().map(({p,idx})=>`
-    <div class="card" style="padding:12px 16px;"><div class="row"><div class="tap" style="flex:1;" onclick="openPaymentEditForm('${doc.id}', ${idx})"><div style="font-weight:800;">${fmt(p.amount)}</div><div class="muted">${p.date} · ${p.method}${p.note?(' · '+p.note):''}</div></div><button class="miniremove" onclick="deletePayment('${doc.id}', ${idx})">✕</button></div></div>`).join('') : `<div class="muted" style="padding:6px 4px 20px;">还没有付款记录 No payments yet</div>`}` : ''}
+    <div class="card" style="padding:12px 16px;"><div class="row"><div class="tap" style="flex:1;" onclick="${p.transfer? '' : `openPaymentEditForm('${doc.id}', ${idx})`}"><div style="font-weight:800;${p.transfer?' color:var(--peach-dark);':''}">${p.transfer? '↪ 转入客户余额 ' : ''}${fmt(p.amount)}</div><div class="muted">${p.date} · ${p.method}${p.note?(' · '+p.note):''}</div></div><button class="miniremove" onclick="deletePayment('${doc.id}', ${idx})">✕</button></div></div>`).join('') : `<div class="muted" style="padding:6px 4px 20px;">还没有付款记录 No payments yet</div>`}` : ''}
   `;
 }
 function deleteDoc(type,id){
@@ -2678,6 +2742,13 @@ function deletePayment(invId, idx){
   confirmAction('确定要删除这笔付款记录吗？Delete this payment record?', ()=>{
     const inv = DB.invoices.find(x=>x.id===invId);
     if(!inv || !inv.payments) return;
+    const p = inv.payments[idx];
+    if(p && p.transfer){
+      // undo the transfer: take the money back out of the client's credit balance
+      const c = DB.clients.find(x=>x.id===inv.clientId);
+      const back = Math.abs(Number(p.amount)||0);
+      if(c){ c.creditBalance = Math.max(0,(c.creditBalance||0) - back); if(!c.creditLog) c.creditLog=[]; c.creditLog.push({date: todayStr(), amount:-back, note:`撤销转余额 ${inv.no}`}); save('clients'); }
+    }
     inv.payments.splice(idx,1);
     save('invoices'); render(); toast('已删除付款记录 Payment deleted');
   });
@@ -2858,6 +2929,7 @@ function renderReportsFinance(){
     DB.invoices.filter(inv=>!inv.cancelled).forEach(inv=>{
       const c = DB.clients.find(x=>x.id===inv.clientId);
       (inv.payments||[]).forEach(p=>{
+        if(p.transfer) return;
         if((p.date||'').slice(0,7)===sel) paymentsInMonth.push({date:p.date, amount:p.amount, client:c?c.name:(inv.leadName||'—'), invNo:inv.no, invId:inv.id});
       });
     });
@@ -3032,6 +3104,7 @@ function dailyData(ds){
       if(dayRate>0 && idx>=1 && idx<=numDays) cctv.push({amount:dayRate, client:name, invNo:inv.no, invId:inv.id});
     }
     (inv.payments||[]).forEach(p=>{
+      if(p.transfer) return;
       if(p.date===ds) payments.push({amount:Number(p.amount)||0, client:name, invNo:inv.no, invId:inv.id});
     });
   });
