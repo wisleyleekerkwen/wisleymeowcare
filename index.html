@@ -570,6 +570,30 @@ function render(){
 }
 
 /* ---------------- TODAY ---------------- */
+
+/* One place that decides what counts as service revenue: every visit (price + cleaning add-ons + holiday surcharge)
+   and every CCTV rental day of NON-cancelled invoices, dated by the day the service happens, net of any invoice discount.
+   Used by the monthly report, the daily view and the Today cards so they always agree. */
+function invoiceRevenueLines(inv){
+  const lines = [];
+  if(!inv || inv.cancelled) return lines;
+  const sub = docSubtotal(inv), disc = discountAmt(inv);
+  const f = sub>0 ? (sub-disc)/sub : 1;
+  const hx = holidayPriceExtra(inv);
+  (inv.visits||[]).forEach(v=>{
+    if(!v.date) return;
+    const base = Number(v.price)||0, add = addonFee(v), hol = hx[v.id||v.date]||0;
+    lines.push({date:v.date, kind:'visit', visit:v, base, add, hol, cctv:0, gross:base+add+hol, amount:(base+add+hol)*f});
+  });
+  if(inv.cctv && inv.cctv.needed && inv.startDate){
+    const rate = Number(inv.cctv.rate)||0, days = Number(inv.cctv.days)||0;
+    if(rate>0 && days>0){
+      let d = new Date(inv.startDate+'T00:00:00');
+      for(let i=0;i<days;i++){ lines.push({date:dateStr(d), kind:'cctv', base:0, add:0, hol:0, cctv:rate, gross:rate, amount:rate*f}); d.setDate(d.getDate()+1); }
+    }
+  }
+  return lines;
+}
 function monthlyFinancials(basis, completedOnly){
   const map = {};
   const todayLimit = todayStr();
@@ -583,25 +607,11 @@ function monthlyFinancials(basis, completedOnly){
       });
     });
   } else {
-    DB.invoices.filter(inv=>!inv.cancelled).forEach(inv=>{
-      const hx = holidayPriceExtra(inv);
-      (inv.visits||[]).forEach(v=>{
-        const m=(v.date||'').slice(0,7); if(!m) return;
-        if(completedOnly && v.date>todayLimit) return;
-        ensure(m).income += (Number(v.price)||0)+addonFee(v)+(hx[v.id||v.date]||0);
+    DB.invoices.forEach(inv=>{
+      invoiceRevenueLines(inv).forEach(l=>{
+        if(completedOnly && l.date>todayLimit) return;
+        ensure(l.date.slice(0,7)).income += l.amount;
       });
-      if(inv.cctv && inv.cctv.needed){
-        const dayRate = Number(inv.cctv.rate)||0;
-        const numDays = Number(inv.cctv.days)||0;
-        if(numDays>0 && inv.startDate){
-          let d = new Date(inv.startDate+'T00:00:00');
-          for(let i=0;i<numDays;i++){
-            const ds = dateStr(d);
-            if(!(completedOnly && ds>todayLimit)) ensure(ds.slice(0,7)).income += dayRate;
-            d.setDate(d.getDate()+1);
-          }
-        }
-      }
     });
   }
   DB.expenses.forEach(e=>{
@@ -2963,15 +2973,15 @@ function renderReportsFinance(){
     const visitsInMonth = [];
     DB.invoices.filter(inv=>!inv.cancelled).forEach(inv=>{
       const c = DB.clients.find(x=>x.id===inv.clientId);
-      const hx = holidayPriceExtra(inv);
-      (inv.visits||[]).forEach(v=>{
-        if((v.date||'').slice(0,7)===sel) visitsInMonth.push({date:v.date, amount:(Number(v.price)||0)+addonFee(v)+(hx[v.id||v.date]||0), client:c?c.name:(inv.leadName||'—'), invNo:inv.no, invId:inv.id, visitId:v.id});
+      invoiceRevenueLines(inv).forEach(l=>{
+        if(l.date.slice(0,7)!==sel) return;
+        visitsInMonth.push({date:l.date, amount:l.amount, kind:l.kind, client:c?c.name:(inv.leadName||'—'), invNo:inv.no, invId:inv.id, visitId:l.visit?l.visit.id:''});
       });
     });
     visitsInMonth.sort((a,b)=> (a.date||'').localeCompare(b.date||''));
     incomeRows = visitsInMonth.length? visitsInMonth.map(v=>`
-      <div class="card tap" style="padding:12px 16px;" onclick="openQuickEditVisit('${v.invId}','${v.visitId}')">
-        <div class="row"><div><div style="font-weight:800;">${fmt(v.amount)}</div><div class="muted">${v.date} · ${v.client} · ${v.invNo}</div></div><span style="color:var(--ink-light);">✏️</span></div>
+      <div class="card tap" style="padding:12px 16px;" onclick="${v.kind==='cctv'? `state.tab='money'; state.moneyTab='invoices'; state.invId='${v.invId}'; render();` : `openQuickEditVisit('${v.invId}','${v.visitId}')`}">
+        <div class="row"><div><div style="font-weight:800;">${fmt(v.amount)}</div><div class="muted">${v.date} · ${v.client} · ${v.invNo}${v.kind==='cctv'?' · 📹 CCTV':''}</div></div><span style="color:var(--ink-light);">${v.kind==='cctv'?'›':'✏️'}</span></div>
       </div>`).join('') : `<div class="muted" style="padding:6px 4px 16px;">这个月还没有服务记录 No services this month</div>`;
   }
   const expensesInMonth = DB.expenses.filter(e=> (e.date||'').slice(0,7)===sel);
@@ -2992,6 +3002,28 @@ function renderReportsFinance(){
     <div class="muted" style="font-size:12px;">${sel} 净收入 Net Income</div>
     <div style="font-size:26px; font-weight:800; color:${(curData.income-curData.expense)>=0?'var(--sage-dark)':'var(--danger)'};">${fmt(curData.income-curData.expense)}</div>
   </div>
+  ${basis==='service'? (()=>{
+    let base=0, add=0, hol=0, cc=0, disc=0, tot=0, n=0;
+    DB.invoices.forEach(inv=> invoiceRevenueLines(inv).forEach(l=>{
+      if(l.date.slice(0,7)!==sel) return;
+      base+=l.base; add+=l.add; hol+=l.hol; cc+=l.cctv; disc+=(l.gross-l.amount); tot+=l.amount; if(l.kind==='visit') n++;
+    }));
+    const cancelled = [];
+    DB.invoices.filter(inv=>inv.cancelled).forEach(inv=>{
+      const sum = (inv.visits||[]).filter(v=>(v.date||'').slice(0,7)===sel).reduce((a,v)=>a+(Number(v.price)||0)+addonFee(v),0);
+      const cnt = (inv.visits||[]).filter(v=>(v.date||'').slice(0,7)===sel).length;
+      if(cnt){ const c = DB.clients.find(x=>x.id===inv.clientId); cancelled.push({no:inv.no, name:c?c.name:(inv.leadName||'—'), cnt, sum}); }
+    });
+    const line = (l,v,neg) => v>0.004 ? `<div class="row" style="padding:2px 0;"><span class="muted">${l}</span><span>${neg?'−':''}${fmt(v)}</span></div>` : '';
+    return `<div class="card" style="margin-bottom:14px;">
+      <h3>🧮 ${sel} 收入明细 Breakdown</h3>
+      <div class="muted" style="font-size:12px; margin-bottom:6px;">${n} 次服务 · 已取消的账单不计入</div>
+      ${line('服务费 Service fees', base)}${line('清洁费 Cleaning add-ons', add)}${line('节日附加费 Holiday surcharge', hol)}${line('CCTV 租费 CCTV rental', cc)}${line('折扣 Discount', disc, true)}
+      <div class="divider"></div>
+      <div class="row" style="font-weight:800;"><span>合计 Total</span><span style="color:var(--sage-dark);">${fmt(tot)}</span></div>
+      ${cancelled.length? `<div class="muted" style="font-size:12px; margin-top:10px;">已排除的取消账单 Excluded cancelled:<br>${cancelled.map(c=>`${c.no} · ${c.name} · ${c.cnt} 次 · ${fmt(c.sum)}`).join('<br>')}</div>` : ''}
+    </div>`;
+  })() : ''}
   ${(()=>{
     const today = todayStr();
     const rate = (DB.settings.mileageRate!=null? Number(DB.settings.mileageRate) : 0.1);
@@ -3089,22 +3121,8 @@ function renderReportsFinance(){
 
 /* ---------------- DAILY INCOME ---------------- */
 function serviceIncomeByDate(){
-  // Same rule as the monthly "Revenue" report: visit price + add-ons (cleaning) + holiday surcharge + CCTV daily fee, by the date the service happened
   const map = {};
-  DB.invoices.filter(inv=>!inv.cancelled).forEach(inv=>{
-    const hx = holidayPriceExtra(inv);
-    (inv.visits||[]).forEach(v=>{
-      if(!v.date) return;
-      map[v.date] = (map[v.date]||0) + (Number(v.price)||0) + addonFee(v) + (hx[v.id||v.date]||0);
-    });
-    if(inv.cctv && inv.cctv.needed && inv.startDate){
-      const dayRate = Number(inv.cctv.rate)||0, numDays = Number(inv.cctv.days)||0;
-      if(dayRate>0 && numDays>0){
-        let d = new Date(inv.startDate+'T00:00:00');
-        for(let i=0;i<numDays;i++){ const ds = dateStr(d); map[ds] = (map[ds]||0) + dayRate; d.setDate(d.getDate()+1); }
-      }
-    }
-  });
+  DB.invoices.forEach(inv=> invoiceRevenueLines(inv).forEach(l=>{ map[l.date] = (map[l.date]||0) + l.amount; }));
   return map;
 }
 function dailyData(ds){
@@ -3112,18 +3130,15 @@ function dailyData(ds){
   DB.invoices.filter(inv=>!inv.cancelled).forEach(inv=>{
     const c = DB.clients.find(x=>x.id===inv.clientId);
     const name = c? c.name : (inv.leadName||'—');
-    const hx = holidayPriceExtra(inv);
-    (inv.visits||[]).forEach(v=>{
-      if(v.date===ds){
-        const hol = hx[v.id||v.date]||0, add = addonFee(v);
-        visits.push({amount:(Number(v.price)||0)+add+hol, client:name, invNo:inv.no, invId:inv.id, visitId:v.id, slot:v.timeSlot||'', hol, add});
+    invoiceRevenueLines(inv).forEach(l=>{
+      if(l.date!==ds) return;
+      if(l.kind==='visit'){
+        const v = l.visit;
+        visits.push({amount:l.amount, client:name, invNo:inv.no, invId:inv.id, visitId:v.id, slot:v.timeSlot||'', hol:l.hol, add:l.add, disc:l.gross-l.amount});
+      } else {
+        cctv.push({amount:l.amount, client:name, invNo:inv.no, invId:inv.id});
       }
     });
-    if(inv.cctv && inv.cctv.needed && inv.startDate){
-      const dayRate = Number(inv.cctv.rate)||0, numDays = Number(inv.cctv.days)||0;
-      const idx = daysBetweenInclusive(inv.startDate, ds);
-      if(dayRate>0 && idx>=1 && idx<=numDays) cctv.push({amount:dayRate, client:name, invNo:inv.no, invId:inv.id});
-    }
     (inv.payments||[]).forEach(p=>{
       if(p.transfer) return;
       if(p.date===ds) payments.push({amount:Number(p.amount)||0, client:name, invNo:inv.no, invId:inv.id});
@@ -3224,7 +3239,7 @@ function renderReportsDaily(){
   </div>` : ''}
 
   <h3 style="margin:16px 2px 8px;">📆 当天服务 Services (${dd.visits.length})</h3>
-  ${dd.visits.length? dd.visits.map(v=> itemCard(v.amount, v.client, (v.slot? v.slot+' · ':'')+v.invNo+(v.add? ' · 含清洁费 +'+fmt(v.add):'')+(v.hol? ' · 含节日附加费 +'+fmt(v.hol):''), `openQuickEditVisit('${v.invId}','${v.visitId}')`, '✏️')).join('') : empty('这天没有服务记录 No services')}
+  ${dd.visits.length? dd.visits.map(v=> itemCard(v.amount, v.client, (v.slot? v.slot+' · ':'')+v.invNo+(v.add? ' · 含清洁费 +'+fmt(v.add):'')+(v.hol? ' · 含节日附加费 +'+fmt(v.hol):'')+(v.disc>0.005? ' · 已扣折扣 −'+fmt(v.disc):''), `openQuickEditVisit('${v.invId}','${v.visitId}')`, '✏️')).join('') : empty('这天没有服务记录 No services')}
   ${dd.cctv.length? `<h3 style="margin:16px 2px 8px;">📹 CCTV</h3>` + dd.cctv.map(c=> itemCard(c.amount, c.client, c.invNo, `state.tab='money'; state.moneyTab='invoices'; state.invId='${c.invId}'; render();`)).join('') : ''}
   ${dd.payments.length? `<h3 style="margin:16px 2px 8px;">💵 当天收款 Payments (${dd.payments.length})</h3>` + dd.payments.map(p=> itemCard(p.amount, p.client, p.invNo, `state.tab='money'; state.moneyTab='invoices'; state.invId='${p.invId}'; render();`)).join('') : ''}
   ${dd.expenses.length? `<h3 style="margin:16px 2px 8px;">🧾 当天开销 Expenses (${dd.expenses.length})</h3>` + dd.expenses.map(e=>`
