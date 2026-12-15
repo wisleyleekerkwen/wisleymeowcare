@@ -1126,22 +1126,16 @@ function shiftHighlightsMonth(delta){
 function highlightsModalHTML(){
   const m = window.__highlightsMonth;
   const monthPrefix = `${m.getFullYear()}-${String(m.getMonth()+1).padStart(2,'0')}`;
-  const visitsByClient = {};
+  // Whole month: every visit of a non-cancelled invoice dated in that month, including ones still to come
+  // (also invoices whose client has no client record yet)
   let totalThisMonth = 0;
-  const t = todayStr();
   DB.invoices.filter(inv=>!inv.cancelled).forEach(inv=>{
-    const c = DB.clients.find(x=>x.id===inv.clientId);
-    if(!c) return;
     (inv.visits||[]).forEach(v=>{
-      if((v.date||'').slice(0,7)===monthPrefix && v.date<=t){
-        totalThisMonth++;
-        visitsByClient[c.id] = (visitsByClient[c.id]||0) + 1;
-      }
+      if(v.date && v.date.slice(0,7)===monthPrefix) totalThisMonth++;
     });
   });
-  const milestoneClients = DB.clients.map(c=>({c, st:clientStats(c)})).filter(x=>x.st.totalBooked>=10 && x.c.keychainStatus!=='sent');
 
-  window.__highlightsData = {monthPrefix, totalThisMonth, milestoneClients};
+  window.__highlightsData = {monthPrefix, totalThisMonth};
   return `
   <div class="modalhead"><h2>本月亮点 Monthly Highlights</h2><button class="closex" onclick="closeModal()">✕</button></div>
   <div class="row" style="justify-content:space-between; align-items:center; margin-bottom:10px;">
@@ -1151,13 +1145,12 @@ function highlightsModalHTML(){
   </div>
   <div class="card" style="margin-bottom:14px;">
     <div class="row" style="padding:4px 0;"><span class="muted">本月总服务次数</span><span style="font-weight:800;">${totalThisMonth}</span></div>
-    ${milestoneClients.length? `<div class="row" style="padding:4px 0;"><span class="muted">满10次待送礼</span><span style="font-weight:800;">${milestoneClients.map(x=>x.c.name).join('、')}</span></div>`:''}
   </div>
   <button class="btn btn-primary btn-block" onclick="downloadHighlightsImage()">⤓ 下载亮点图 Download Image</button>
   `;
 }
 function downloadHighlightsImage(){
-  const {monthPrefix, totalThisMonth, milestoneClients} = window.__highlightsData;
+  const {monthPrefix, totalThisMonth} = window.__highlightsData;
   const [y,mo] = monthPrefix.split('-');
   toast('正在生成图片…');
 
@@ -1171,11 +1164,6 @@ function downloadHighlightsImage(){
       <div style="font-size:18px; color:#9C8F7E; margin-bottom:6px;">本月共服务</div>
       <div style="font-size:56px; font-weight:800; color:#8CA891; font-family:Fredoka,sans-serif;">${totalThisMonth} 次</div>
     </div>
-    ${milestoneClients.length? `
-    <div style="background:#FCEBDD; border-radius:24px; padding:24px 36px; width:100%;">
-      <div style="font-size:18px; color:#E68A57; font-weight:800;">🎁 即将获得定制猫咪钥匙扣</div>
-      <div style="font-size:20px; color:#3E362C; margin-top:8px;">本月有 ${milestoneClients.length} 位客户达成 10 次服务里程碑</div>
-    </div>` : ''}
     <div style="margin-top:auto; font-size:16px; color:#8CA891; font-weight:700; padding-top:24px;">感谢每一位主人的信任 🐾 Thank you for trusting us</div>
   `;
   document.body.appendChild(wrap);
