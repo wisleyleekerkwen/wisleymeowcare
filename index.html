@@ -466,7 +466,7 @@ let state = { tab:'today', clientId:null, moneyTab:'invoices', invId:null, quote
 const I18N = {
   zh: {
     today:'今天', clients:'客户', money:'账目',
-    hello:'你好呀 👋', todayCount:'今日行程', upcoming:'即将到来', monthIncome:'本月收入', outstanding:'待收款',
+    hello:'你好呀 👋', todayCount:'今日行程', upcoming:'即将到来', monthIncome:'本月收入（已完成）', outstanding:'待收款',
     giftCard:'🎁 可领定制猫咪钥匙扣', servedTimes:'已服务',
     pending:'待处理', prepared:'已准备', sent:'✓ 已送出',
     clientsTitle:'客户', searchClient:'搜索客户姓名', noClients:'还没有客户，点击右下角 ＋ 添加',
@@ -476,7 +476,7 @@ const I18N = {
   },
   en: {
     today:'Today', clients:'Clients', money:'Money',
-    hello:'Hello 👋', todayCount:"Today's Jobs", upcoming:'Upcoming', monthIncome:'This Month', outstanding:'Outstanding',
+    hello:'Hello 👋', todayCount:"Today's Jobs", upcoming:'Upcoming', monthIncome:'This Month (completed)', outstanding:'Outstanding',
     giftCard:'🎁 Keychain Gift Eligible', servedTimes:'Served',
     pending:'Pending', prepared:'Prepared', sent:'✓ Sent',
     clientsTitle:'Clients', searchClient:'Search client name', noClients:'No clients yet — tap ＋ to add',
@@ -694,6 +694,7 @@ function renderToday(){
   const monthPrefix = t.slice(0,7);
   const allFinancials = monthlyFinancials('service', true);
   const monthIncome = (allFinancials[monthPrefix] || {income:0}).income;
+  const monthIncomeFull = (monthlyFinancials('service', false)[monthPrefix] || {income:0}).income;
   const totalIncome = Object.values(allFinancials).reduce((s,m)=>s+m.income,0);
   const totalServiceCount = totalServiceCount_();
   const totalClients = DB.clients.length;
@@ -701,7 +702,6 @@ function renderToday(){
   let outstanding=0;
   DB.invoices.filter(inv=>!inv.cancelled).forEach(inv=>{ const paid=(inv.payments||[]).reduce((s,p)=>s+Number(p.amount),0); const tot=docTotal(inv); if(tot-paid>0.001) outstanding += (tot-paid); });
 
-  const upcoming = getUpcomingCatDates(30);
   const todayIncome = serviceIncomeByDate()[t] || 0;
 
   return `
@@ -728,7 +728,7 @@ function renderToday(){
   })()}
   ${bonusCardHTML()}
   <div class="statgrid" style="margin-bottom:16px;">
-    <div class="statcard"><div class="v" style="color:var(--sage-dark)">${fmt(monthIncome)}</div><div class="l">${tr('monthIncome')}</div></div>
+    <div class="statcard"><div class="v" style="color:var(--sage-dark)">${fmt(monthIncome)}</div><div class="l">${tr('monthIncome')}</div>${monthIncomeFull-monthIncome>0.004? `<div class="muted" style="font-size:11px; margin-top:2px;">全月预计 Full month ${fmt(monthIncomeFull)}</div>` : ''}</div>
     <div class="statcard"><div class="v" style="color:var(--peach-dark)">${fmt(outstanding)}</div><div class="l">${tr('outstanding')}</div></div>
   </div>
   <div class="card tap" style="margin-bottom:16px; text-align:center; padding:14px;" onclick="openDailyToday()">
@@ -753,15 +753,6 @@ function renderToday(){
       <div class="muted" style="font-size:12px;">🐱 相遇的猫咪 Cats Met</div>
       <div style="font-size:24px; font-weight:800; color:#5C6E8C;">${totalCats}</div>
     </div>
-  </div>
-  <div class="card" style="margin-bottom:16px; padding:14px;">
-    <h3 style="margin:0 0 4px;">🎂 猫咪生日/纪念日 Cat Birthdays</h3>
-    <div class="muted" style="font-size:12px; margin-bottom:10px;">未来30天内的猫咪生日提醒 Reminders for the next 30 days</div>
-    ${upcoming.length? upcoming.map(u=>`
-      <div class="row" style="padding:6px 0; cursor:pointer;" onclick="state.tab='clients'; state.clientId='${u.client.id}'; render();">
-        <span style="font-weight:800;">${u.pet.name}<span class="muted" style="font-weight:600;"> · ${u.client.name} · ${u.years}岁生日</span></span>
-        <span class="pill ${u.diffDays===0?'orange':'gray'}">${u.diffDays===0?'今天！Today':u.diffDays+'天后'}</span>
-      </div>`).join('') : `<div class="muted">近期没有猫咪生日 No upcoming birthdays</div>`}
   </div>
   <div class="paw-divider">🐾 🐾 🐾</div>
   `;
@@ -1069,25 +1060,6 @@ function zoomTerritoryMap(delta){
   if(container) container.innerHTML = renderTerritoryBoard();
 }
 
-function getUpcomingCatDates(daysAhead){
-  const today = new Date(); today.setHours(0,0,0,0);
-  const results = [];
-  DB.clients.forEach(c=>{
-    (c.pets||[]).forEach(p=>{
-      if(!p.birthday) return;
-      const bd = new Date(p.birthday+'T00:00:00');
-      let next = new Date(today.getFullYear(), bd.getMonth(), bd.getDate());
-      if(next < today) next = new Date(today.getFullYear()+1, bd.getMonth(), bd.getDate());
-      const diffDays = Math.round((next - today) / (1000*60*60*24));
-      if(diffDays <= daysAhead){
-        const years = next.getFullYear() - bd.getFullYear();
-        results.push({pet:p, client:c, nextDate:next, diffDays, years});
-      }
-    });
-  });
-  results.sort((a,b)=> a.diffDays - b.diffDays);
-  return results;
-}
 function renderSocial(){
   const contentClients = DB.clients.filter(c=> c.socialConsent==='yes');
   const keychainClients = DB.clients.map(c=>({c, st:clientStats(c)})).filter(x=>x.st.totalBooked>=10);
@@ -1137,7 +1109,7 @@ function renderSocial(){
 
   <div class="card" style="background:#E9F1EA; border:none; margin-bottom:16px; padding:14px;">
     <h3 style="margin:0 0 4px;">✨ 本月亮点 Monthly Highlights</h3>
-    <div class="muted" style="font-size:12px; margin-bottom:10px;">自动整理本月服务次数、热门客户，生成一张可以发的总结图。<br>Auto-summarize this month's top clients into a shareable graphic.</div>
+    <div class="muted" style="font-size:12px; margin-bottom:10px;">自动整理本月服务次数，生成一张可以发的总结图。<br>Auto-summarize this month's service count into a shareable graphic.</div>
     <button class="btn btn-soft btn-block" onclick="openHighlightsGenerator()">生成本月亮点图 Generate</button>
   </div>
   `;
@@ -1167,10 +1139,9 @@ function highlightsModalHTML(){
       }
     });
   });
-  const topClients = Object.entries(visitsByClient).map(([id,count])=>({c:DB.clients.find(x=>x.id===id), count})).filter(x=>x.c).sort((a,b)=>b.count-a.count).slice(0,3);
   const milestoneClients = DB.clients.map(c=>({c, st:clientStats(c)})).filter(x=>x.st.totalBooked>=10 && x.c.keychainStatus!=='sent');
 
-  window.__highlightsData = {monthPrefix, totalThisMonth, topClients, milestoneClients};
+  window.__highlightsData = {monthPrefix, totalThisMonth, milestoneClients};
   return `
   <div class="modalhead"><h2>本月亮点 Monthly Highlights</h2><button class="closex" onclick="closeModal()">✕</button></div>
   <div class="row" style="justify-content:space-between; align-items:center; margin-bottom:10px;">
@@ -1180,14 +1151,13 @@ function highlightsModalHTML(){
   </div>
   <div class="card" style="margin-bottom:14px;">
     <div class="row" style="padding:4px 0;"><span class="muted">本月总服务次数</span><span style="font-weight:800;">${totalThisMonth}</span></div>
-    ${topClients.map((t,i)=>`<div class="row" style="padding:4px 0;"><span class="muted">Top ${i+1}</span><span style="font-weight:800;">${t.c.name} · ${t.count}次</span></div>`).join('')}
     ${milestoneClients.length? `<div class="row" style="padding:4px 0;"><span class="muted">满10次待送礼</span><span style="font-weight:800;">${milestoneClients.map(x=>x.c.name).join('、')}</span></div>`:''}
   </div>
   <button class="btn btn-primary btn-block" onclick="downloadHighlightsImage()">⤓ 下载亮点图 Download Image</button>
   `;
 }
 function downloadHighlightsImage(){
-  const {monthPrefix, totalThisMonth, topClients, milestoneClients} = window.__highlightsData;
+  const {monthPrefix, totalThisMonth, milestoneClients} = window.__highlightsData;
   const [y,mo] = monthPrefix.split('-');
   toast('正在生成图片…');
 
@@ -1407,6 +1377,52 @@ const QA_FIELDS = [
   ['trash','🗑️ 垃圾袋和纸巾放哪里 Where are trash bags/tissues'],
   ['trashRoom','🚪 垃圾房在哪里 Where is the trash room'],
 ];
+
+/* ---------------- Home-care Q&A photos ---------------- */
+const CARE_PHOTO_MAX = 4;
+function carePhotoEditorHTML(k){
+  const list = (window.__careph && window.__careph[k]) || [];
+  const thumbs = list.map((src,i)=>`
+    <div style="position:relative; width:64px; height:64px; flex:none;">
+      <img src="${src}" style="width:64px;height:64px;object-fit:cover;border-radius:12px;">
+      <button type="button" onclick="removeCarePhoto('${k}',${i})" style="position:absolute; top:-6px; right:-6px; width:22px; height:22px; border-radius:50%; border:none; background:#E8604C; color:#fff; font-size:12px; line-height:22px; padding:0; cursor:pointer;">✕</button>
+    </div>`).join('');
+  const add = list.length < CARE_PHOTO_MAX ? `
+    <div onclick="document.getElementById('careph_in_${k}').click()" style="width:64px;height:64px;flex:none;border-radius:12px;border:1px dashed #cbb99a;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer;background:var(--card-alt);">
+      <span style="font-size:20px;">📷</span><span class="muted" style="font-size:10px;">添加</span>
+    </div>
+    <input type="file" accept="image/*" multiple id="careph_in_${k}" style="display:none;" onchange="addCarePhotos(event,'${k}')">` : `<span class="muted" style="font-size:11px;">最多 ${CARE_PHOTO_MAX} 张</span>`;
+  return `<div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin:6px 0 12px;">${thumbs}${add}</div>`;
+}
+function refreshCarePhotos(k){ const el = document.getElementById('careph_'+k); if(el) el.innerHTML = carePhotoEditorHTML(k); }
+function addCarePhotos(ev, k){
+  const files = Array.from(ev.target.files||[]); if(!files.length) return;
+  if(!window.__careph) window.__careph = {};
+  if(!window.__careph[k]) window.__careph[k] = [];
+  const room = CARE_PHOTO_MAX - window.__careph[k].length;
+  if(files.length > room) toast(`每题最多 ${CARE_PHOTO_MAX} 张，已只加入前 ${Math.max(room,0)} 张`);
+  files.slice(0, Math.max(room,0)).forEach(f=>{
+    resizeImageFile(f, 800, (dataUrl)=>{
+      if(window.__careph[k].length >= CARE_PHOTO_MAX) return;
+      window.__careph[k].push(dataUrl); refreshCarePhotos(k);
+    });
+  });
+}
+function removeCarePhoto(k, i){
+  if(window.__careph && window.__careph[k]){ window.__careph[k].splice(i,1); refreshCarePhotos(k); }
+}
+function careThumbsHTML(c, k, size){
+  const list = (c.carePhotos && c.carePhotos[k]) || [];
+  if(!list.length) return '';
+  const sz = size||64;
+  return `<div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:6px;">${list.map((src,i)=>`<img src="${src}" onclick="viewCarePhoto('${c.id}','${k}',${i})" style="width:${sz}px;height:${sz}px;object-fit:cover;border-radius:12px;cursor:pointer;">`).join('')}</div>`;
+}
+function viewCarePhoto(cid, k, i){
+  const c = DB.clients.find(x=>x.id===cid); if(!c || !c.carePhotos || !c.carePhotos[k]) return;
+  const src = c.carePhotos[k][i]; if(!src) return;
+  openModal(`<div class="modalhead"><h2>照片 Photo</h2><button class="closex" onclick="closeModal()">✕</button></div>
+    <img src="${src}" style="width:100%; border-radius:16px;">`);
+}
 function renderClientDetail(id){
   const c = DB.clients.find(x=>x.id===id);
   if(!c){ state.clientId=null; return renderClientList(); }
@@ -1474,7 +1490,7 @@ function renderClientDetail(id){
 
   <div class="card">
     <h3>📝 居家须知 Q&A</h3>
-    ${QA_FIELDS.map(([k,label])=>`<div class="qaitem"><div class="q">${label}</div><div class="muted">${care[k]||'未填写'}</div></div>`).join('')}
+    ${QA_FIELDS.map(([k,label])=>`<div class="qaitem"><div class="q">${label}</div><div class="muted">${care[k]||'未填写'}</div>${careThumbsHTML(c,k)}</div>`).join('')}
   </div>
 
   <div class="card">
@@ -1524,6 +1540,7 @@ function openClientForm(id, prefill){
   const c = id? DB.clients.find(x=>x.id===id) : null;
   const care = (c&&c.careInfo) || {};
   window.__cpets = c? JSON.parse(JSON.stringify(c.pets||[])) : (prefill&&prefill.pets? prefill.pets : []);
+  window.__careph = c? JSON.parse(JSON.stringify(c.carePhotos||{})) : {};
   openModal(`
   <div class="modalhead"><h2>${c?'编辑客户':'新增客户'}</h2><button class="closex" onclick="closeModal()">✕</button></div>
   <label class="flabel">姓名</label><input id="f_name" value="${c?c.name:(prefill&&prefill.name||'')}" placeholder="客户姓名">
@@ -1534,7 +1551,7 @@ function openClientForm(id, prefill){
   <label class="flabel">单程里程 (km) · 用于自动计价（报销里程会自动×2）</label><input type="number" id="f_km" value="${c&&c.km?c.km:''}" placeholder="例如 19">
   <div class="divider"></div>
   <h3>📝 居家须知 Q&A</h3>
-  ${QA_FIELDS.map(([k,label])=>`<label class="flabel">${label}</label><input id="f_qa_${k}" value="${care[k]||''}" placeholder="填写答案">`).join('')}
+  ${QA_FIELDS.map(([k,label])=>`<label class="flabel">${label}</label><input id="f_qa_${k}" value="${care[k]||''}" placeholder="填写答案"><div id="careph_${k}">${carePhotoEditorHTML(k)}</div>`).join('')}
   <div class="divider"></div>
   <h3>📱 社交媒体 Social Media</h3>
   <label class="flabel">是否可以把猫咪的vlog发在社交媒体上？Can we post the cat's vlog on social media?</label>
@@ -1577,14 +1594,12 @@ function renderPetRows(){
           <option value="是" ${p.sickPregnant==='是'?'selected':''}>生病/怀孕：是</option>
         </select>
       </div>
-      <label class="flabel" style="margin-top:8px;">生日 Birthday（可选，只填月日也行 optional, day-of-year is fine）</label>
-      <input type="date" value="${p.birthday||''}" oninput="window.__cpets[${idx}].birthday=this.value" style="margin-bottom:8px;">
       <textarea placeholder="病史" style="min-height:40px;" oninput="window.__cpets[${idx}].medical=this.value">${p.medical||''}</textarea>
       <textarea placeholder="注意事项 / 性格" style="min-height:40px; margin-bottom:0;" oninput="window.__cpets[${idx}].notes=this.value">${p.notes||''}</textarea>
     </div>
   `).join('');
 }
-function addPetRow(){ window.__cpets.push({id:uid(), name:'', gender:'未知', sickPregnant:'否', birthday:'', medical:'', notes:'', photo:''}); renderPetRows(); }
+function addPetRow(){ window.__cpets.push({id:uid(), name:'', gender:'未知', sickPregnant:'否', medical:'', notes:'', photo:''}); renderPetRows(); }
 function splitList(s){
   return (s||'').split(/[&＆、,，\/]+|(?:\s+和\s+)|(?:\s+and\s+)/i).map(x=>x.trim()).filter(x=>x);
 }
@@ -1635,7 +1650,7 @@ function parseClientInfoText(){
     id: uid(), name: n,
     gender: genders[i]==='公'||/^m(ale)?$/i.test(genders[i]||'')?'公' : (genders[i]==='母'||/^f(emale)?$/i.test(genders[i]||'')?'母':'未知'),
     sickPregnant: isSick(sickVals[i]||sickVals[0]||sickRaw),
-    birthday:'', medical:'', notes: combinedNotes, photo:''
+    medical:'', notes: combinedNotes, photo:''
   })) : [];
 
   if(!name){ toast('没找到姓名，麻烦确认粘贴的内容格式 Could not find a name, check the pasted text'); }
@@ -1651,10 +1666,12 @@ function saveClient(id){
   const careInfo = {};
   QA_FIELDS.forEach(([k])=> careInfo[k]=val('f_qa_'+k).trim());
   const pets = (window.__cpets||[]).filter(p=>p.name && p.name.trim()).map(p=>({...p, id:p.id||uid()}));
+  const carePhotos = {};
+  Object.entries(window.__careph||{}).forEach(([k,arr])=>{ if(arr && arr.length) carePhotos[k] = arr; });
   const data = {
     name, phone:val('f_phone').trim(), address:val('f_addr').trim(),
     keyInfo:val('f_key').trim(), parking:val('f_park').trim(),
-    km:Number(val('f_km'))||0, careInfo, pets,
+    km:Number(val('f_km'))||0, careInfo, pets, carePhotos,
     socialConsent: val('f_social_consent'),
     socialPosted: document.getElementById('f_social_posted').checked,
   };
@@ -1710,8 +1727,6 @@ function openPetForm(clientId, petId){
   </select>
   <label class="flabel">生病 / 怀孕？</label>
   <select id="f_petsick"><option value="否" ${!p||p.sickPregnant==='否'?'selected':''}>否</option><option value="是" ${p&&p.sickPregnant==='是'?'selected':''}>是</option></select>
-  <label class="flabel">生日 Birthday（可选 optional）</label>
-  <input type="date" id="f_petbirthday" value="${p&&p.birthday?p.birthday:''}">
   <label class="flabel">病史</label><textarea id="f_petmed" placeholder="过往病史、正在服用的药物等">${p?p.medical||'':''}</textarea>
   <label class="flabel">注意事项</label><textarea id="f_petnotes" placeholder="喂食习惯、性格、需要特别注意的地方">${p?p.notes||'':''}</textarea>
   <button class="btn btn-primary btn-block" onclick="savePet('${clientId}','${petId||''}')">保存宠物</button>
@@ -1727,7 +1742,7 @@ function savePet(clientId, petId){
   const name = val('f_petname').trim();
   if(!name){ toast('请填写宠物名字'); return; }
   const data = {
-    name, gender:val('f_petgender'), sickPregnant:val('f_petsick'), birthday:val('f_petbirthday'),
+    name, gender:val('f_petgender'), sickPregnant:val('f_petsick'),
     medical:val('f_petmed').trim(), notes:val('f_petnotes').trim(), photo:val('f_petphoto'),
   };
   if(!c.pets) c.pets=[];
@@ -2919,7 +2934,6 @@ function openCatDetail(clientId, petId){
     <div class="row" style="padding:4px 0;"><span class="muted">主人 Owner</span><span style="font-weight:800;">${c.name}</span></div>
     <div class="row" style="padding:4px 0;"><span class="muted">性别 Gender</span><span style="font-weight:800;">${p.gender||'未知'}</span></div>
     <div class="row" style="padding:4px 0;"><span class="muted">生病/怀孕 Sick/Pregnant</span><span style="font-weight:800;">${p.sickPregnant||'否'}</span></div>
-    ${p.birthday? `<div class="row" style="padding:4px 0;"><span class="muted">生日 Birthday</span><span style="font-weight:800;">${p.birthday}</span></div>`:''}
     ${p.medical? `<div style="padding:8px 0 0;"><div class="muted" style="margin-bottom:2px;">🩺 病史 Medical</div>${p.medical}</div>`:''}
     <div style="padding:8px 0 0;"><div class="muted" style="margin-bottom:2px;">📝 备注 Remarks</div>${p.notes||'—'}</div>
   </div>
@@ -3003,10 +3017,10 @@ function renderReportsFinance(){
     <div style="font-size:26px; font-weight:800; color:${(curData.income-curData.expense)>=0?'var(--sage-dark)':'var(--danger)'};">${fmt(curData.income-curData.expense)}</div>
   </div>
   ${basis==='service'? (()=>{
-    let base=0, add=0, hol=0, cc=0, disc=0, tot=0, n=0;
+    let base=0, add=0, hol=0, cc=0, disc=0, tot=0, n=0, done=0; const tdy = todayStr();
     DB.invoices.forEach(inv=> invoiceRevenueLines(inv).forEach(l=>{
       if(l.date.slice(0,7)!==sel) return;
-      base+=l.base; add+=l.add; hol+=l.hol; cc+=l.cctv; disc+=(l.gross-l.amount); tot+=l.amount; if(l.kind==='visit') n++;
+      base+=l.base; add+=l.add; hol+=l.hol; cc+=l.cctv; disc+=(l.gross-l.amount); tot+=l.amount; if(l.date<=tdy) done+=l.amount; if(l.kind==='visit') n++;
     }));
     const cancelled = [];
     DB.invoices.filter(inv=>inv.cancelled).forEach(inv=>{
@@ -3021,6 +3035,8 @@ function renderReportsFinance(){
       ${line('服务费 Service fees', base)}${line('清洁费 Cleaning add-ons', add)}${line('节日附加费 Holiday surcharge', hol)}${line('CCTV 租费 CCTV rental', cc)}${line('折扣 Discount', disc, true)}
       <div class="divider"></div>
       <div class="row" style="font-weight:800;"><span>合计 Total</span><span style="color:var(--sage-dark);">${fmt(tot)}</span></div>
+      ${(sel>=tdy.slice(0,7) && tot-done>0.004)? `<div class="row muted" style="font-size:12px; margin-top:6px;"><span>✅ 已完成（到今天）Completed</span><span>${fmt(done)}</span></div>
+      <div class="row muted" style="font-size:12px;"><span>📅 未来已订 Upcoming</span><span>${fmt(tot-done)}</span></div>` : ''}
       ${cancelled.length? `<div class="muted" style="font-size:12px; margin-top:10px;">已排除的取消账单 Excluded cancelled:<br>${cancelled.map(c=>`${c.no} · ${c.name} · ${c.cnt} 次 · ${fmt(c.sum)}`).join('<br>')}</div>` : ''}
     </div>`;
   })() : ''}
@@ -3357,11 +3373,11 @@ function genPDF(type, id, mode){
       <div style="display:flex; justify-content:space-between; font-weight:800;"><span>单次价格 Per Visit</span><span>${fmt(est)}</span></div>
     </div>` : '';
 
-  const careAnswers = (c.careInfo && QA_FIELDS.some(([k])=>c.careInfo[k])) ? `
+  const careAnswers = (QA_FIELDS.some(([k])=>(c.careInfo&&c.careInfo[k]) || (c.carePhotos&&c.carePhotos[k]&&c.carePhotos[k].length))) ? `
     <div style="background:#fff; border:1px solid #EDE2D0; border-radius:14px; padding:14px 18px; margin-bottom:16px;">
       <div style="font-weight:800; margin-bottom:6px;">居家须知 Home Care Notes</div>
       <table style="width:100%; font-size:12.5px; border-collapse:collapse;">
-        ${QA_FIELDS.map(([k,label])=> c.careInfo[k]? `<tr><td style="color:#9C8F7E; padding:3px 0; width:40%; vertical-align:top;">${label}</td><td>${String(c.careInfo[k]).replace(/</g,'&lt;')}</td></tr>` : '').join('')}
+        ${QA_FIELDS.map(([k,label])=> ((c.careInfo&&c.careInfo[k]) || (c.carePhotos&&c.carePhotos[k]&&c.carePhotos[k].length))? `<tr><td style="color:#9C8F7E; padding:3px 0; width:40%; vertical-align:top;">${label}</td><td>${String((c.careInfo&&c.careInfo[k])||'').replace(/</g,'&lt;')}${(c.carePhotos&&c.carePhotos[k]||[]).length? `<div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:4px;">${c.carePhotos[k].map(src=>`<img src="${src}" style="width:110px;height:110px;object-fit:cover;border-radius:10px;">`).join('')}</div>` : ''}</td></tr>` : '').join('')}
       </table>
     </div>` : '';
 
@@ -3408,7 +3424,6 @@ function genPDF(type, id, mode){
           <tr><td style="color:#9C8F7E; padding:2px 0;">Time Slot</td><td>${doc.timeSlot||'—'}</td></tr>
         </table>
       </div>
-      ${careAnswers}
       <div style="font-weight:800; margin-bottom:8px;">Cat(s) Info</div>
       ${petBlocks}
       ` : `
@@ -3469,6 +3484,7 @@ function genPDF(type, id, mode){
     </div>
   </div>
   ${type==='invoice'? `<div style="margin-top:18px; text-align:center; color:#c9bda3; font-size:12px;">🐾 ${isEN? 'Thank you for trusting us with your cats' : '感谢您的信任，我们会好好照顾您的猫咪 Thank you for trusting us with your cats'} 🐾</div>` : ''}
+  ${(type==='invoice' && careAnswers)? `<div id="careStartMarker" style="height:1px;"></div><div style="padding-top:8px;">${careAnswers}</div>` : ''}
   `;
   document.body.appendChild(wrap);
 
@@ -3479,6 +3495,8 @@ function genPDF(type, id, mode){
     const wrapRect = wrap.getBoundingClientRect();
     const wrapWidthPx = wrap.offsetWidth;
     const rowBoundariesPx = Array.from(wrap.querySelectorAll('table tr')).map(tr=> tr.getBoundingClientRect().bottom - wrapRect.top);
+    const careMarkerEl = wrap.querySelector('#careStartMarker');
+    const careStartPx = careMarkerEl? (careMarkerEl.getBoundingClientRect().top - wrapRect.top) : null;
     document.body.removeChild(wrap);
     const { jsPDF } = window.jspdf;
     const pdf = new jsPDF('p','mm','a4');
@@ -3491,12 +3509,14 @@ function genPDF(type, id, mode){
       // Compute safe page-break points (in mm) that avoid slicing through a table row.
       const mmPerPx = pageW / wrapWidthPx;
       const rowBoundariesMM = rowBoundariesPx.map(px=>px*mmPerPx).filter(v=> v>0 && v<imgH);
+      const forcedMM = (careStartPx!=null && careStartPx>0)? careStartPx*mmPerPx : null;
       const tolerance = pageH*0.3;
       const breaksMM = [];
       let naive = pageH, prevBreak = 0;
       while(naive < imgH){
         let best = naive;
         rowBoundariesMM.forEach(rb=>{ if(rb>prevBreak && rb<=naive && (naive-rb)<=tolerance) best = rb; });
+        if(forcedMM!=null && forcedMM>prevBreak+1 && forcedMM<=naive) best = forcedMM; // home-care notes always start on a new page
         breaksMM.push(best);
         prevBreak = best;
         naive = best + pageH;
